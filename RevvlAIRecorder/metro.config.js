@@ -1,0 +1,1 @@
+const { getDefaultConfig } = require("expo/metro-config"); const c = getDefaultConfig(__dirname); c.resolver.unstable_enablePackageExports = false; module.exports = c;

@@ -1,0 +1,29 @@
+{
+  "expo": {
+    "name": "RevvlAIRecorder",
+    "slug": "RevvlAIRecorder",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "com.revvl.airecorder"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "llama.rn",
+      "expo-build-properties"
+    ],
+    "owner": "expom63373108s-team",
+    "extra": {
+      "eas": {
+        "projectId": "4165b0cb-f646-4f99-b501-d6c7464cb053"
+      }
+    }
+  }
+}
