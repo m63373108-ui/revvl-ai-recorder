@@ -3,7 +3,7 @@ import { View, Text, Button, TextInput, ScrollView, TouchableOpacity, Share, Sty
 import { initWhisper } from 'whisper.rn';
 import { initLlama } from 'llama.rn';
 import * as FileSystem from 'expo-file-system/legacy';
-import { Audio } from 'expo-av';
+import { createAudioPlayer } from 'expo-audio';
 
 const W_URL = "https://huggingface.co" + "/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin";
 const L_URL = "https://huggingface.co" + "/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf";
@@ -19,7 +19,7 @@ export default function App() {
   const [rec, setRec] = useState(false);
   const [vad, setVad] = useState(true);
   const [audio, setAudio] = useState<string | null>(null);
-  const sndRef = useRef<Audio.Sound | null>(null);
+  const sndRef = useRef<any>(null);
   const startRef = useRef(0);
   const stopRef = useRef<(() => Promise<void>) | null>(null);
   const wCtxRef = useRef<any>(null);
@@ -140,8 +140,8 @@ export default function App() {
 
   const playAt = async (sec: number) => {
     if (!audio) return;
-    if (sndRef.current) { await sndRef.current.setPositionAsync(sec * 1000); await sndRef.current.playAsync(); return; }
-    const { sound } = await Audio.Sound.createAsync({ uri: audio }, { positionMillis: sec * 1000, shouldPlay: true });
+    if (sndRef.current) { await sndRef.current.seekTo(sec); sndRef.current.play(); return; }
+    const sound = createAudioPlayer({ uri: audio }); await sound.seekTo(sec); sound.play();
     sndRef.current = sound;
   };
 
