@@ -16,8 +16,15 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "llama.rn",
-      "expo-build-properties"
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "enableMinifyInReleaseBuilds": false
+          }
+        }
+      ],
+      "expo-audio"
     ],
     "owner": "expom63373108s-team",
     "extra": {
