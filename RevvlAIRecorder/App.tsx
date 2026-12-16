@@ -67,7 +67,7 @@ export default function App() {
     if (!ready) return;
     setStatus('Loading speech...');
     setSegs([]); setText(''); setTrans(''); setSum(''); setMarks([]);
-    const wCtx = await initWhisper({ filePath: wPath });
+    const wCtx = await initWhisper({ filePath: wPath.slice(7) });
     wCtxRef.current = wCtx;
     setRec(true);
     setStatus('Listening...');
@@ -75,7 +75,7 @@ export default function App() {
     const path = `${dir}rec_${Date.now()}.wav`;
     setAudio(path);
     const { stop, subscribe } = await wCtx.transcribeRealtime({
-      audioOutputPath: path, language: 'auto', useVad: vad,
+      audioOutputPath: path.slice(7), language: 'auto', useVad: vad,
       tdrzEnable: true, realtimeAudioSec: 3600, realtimeAudioSliceSec: 4,
     });
     subscribe((e: any) => {
@@ -92,10 +92,10 @@ export default function App() {
     if (stopRef.current) await stopRef.current();
     setRec(false);
     if (wCtxRef.current) { await wCtxRef.current.release(); wCtxRef.current = null; }
-    if (!text.trim()) { setStatus('Ready'); return; }
+    let t=text.trim();if(!t&&wCtxRef.current&&audio){const r=await wCtxRef.current.transcribe(audio.slice(7),{language:'en'}).promise;t=(r?.result||'').trim();if(t)setText(t);}if(!t){setStatus('Ready');Alert.alert('No speech','Try VAD OFF');return;}
 
     setStatus('Loading AI writer...');
-    const llama = await initLlama({ model: lPath, n_ctx: 1536 });
+    const llama = await initLlama({ model: lPath.slice(7), n_ctx: 1536 });
     const prompts = {
       Meeting: 'Extract key decisions and action items in bullet points.',
       Lecture: 'List key definitions and main concepts in bullet points.',
