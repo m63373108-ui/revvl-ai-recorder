@@ -1,221 +1,330 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, Button, TextInput, ScrollView, TouchableOpacity, Share, StyleSheet, Alert, PermissionsAndroid, Platform } from 'react-native';
-import { initWhisper } from 'whisper.rn';
-import { initLlama } from 'llama.rn';
-import * as FileSystem from 'expo-file-system/legacy';
-import { createAudioPlayer } from 'expo-audio';
+import React, { useState, useEffect } from 'react';
+import {
+  StyleSheet,
+  Text,
+  View,
+  TouchableOpacity,
+  FlatList,
+  Alert,
+  ActivityIndicator,
+  SafeAreaView,
+} from 'react-native';
+import {
+  useAudioRecorder,
+  useAudioPlayer,
+  AudioModule,
+  RecordingPresets,
+} from 'expo-audio';
+import * as FileSystem from 'expo-file-system';
 
-const W_URL = "https://huggingface.co" + "/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin";
-const L_URL = "https://huggingface.co" + "/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf";
+// OPTIONAL: Paste your OpenAI API key below to enable AI speech-to-text transcription.
+const OPENAI_API_KEY = '';
+
+interface RecordingItem {
+  id: string;
+  name: string;
+  uri: string;
+  transcript: string;
+}
 
 export default function App() {
-  const dir = FileSystem.documentDirectory || '';
-  const wPath = `${dir}ggml-tiny.bin`;
-  const lPath = `${dir}qwen.gguf`;
-  const dbPath = `${dir}db.json`;
-  const [ready, setReady] = useState(false);
-  const [dl, setDl] = useState('');
-  const [status, setStatus] = useState('Ready');
-  const [rec, setRec] = useState(false);
-  const [vad, setVad] = useState(true);
-  const [audio, setAudio] = useState<string | null>(null);
-  const sndRef = useRef<any>(null);
-  const startRef = useRef(0);
-  const stopRef = useRef<(() => Promise<void>) | null>(null);
-  const wCtxRef = useRef<any>(null);
-  const [segs, setSegs] = useState<any[]>([]);
-  const [text, setText] = useState('');
-  const [trans, setTrans] = useState('');
-  const [sum, setSum] = useState('');
-  const [title, setTitle] = useState('New Recording');
-  const [tags, setTags] = useState('');
-  const [marks, setMarks] = useState<number[]>([]);
-  const [mode, setMode] = useState<'Meeting' | 'Lecture' | 'Interview'>('Meeting');
-  const [lang, setLang] = useState('Spanish');
-  const [split, setSplit] = useState(false);
-  const [q, setQ] = useState('');
-  const [list, setList] = useState<any[]>([]);
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const [isRecording, setIsRecording] = useState(false);
+  const [seconds, setSeconds] = useState(0);
+  const [recordings, setRecordings] = useState<RecordingItem[]>([]);
+  const [playingUri, setPlayingUri] = useState<string | null>(null);
+  const [transcribingId, setTranscribingId] = useState<string | null>(null);
+
+  const player = useAudioPlayer(playingUri);
+
   useEffect(() => {
-    (async () => {
-      if (Platform.OS === 'android') {
-        await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
-      }
-      if ((await FileSystem.getInfoAsync(wPath)).exists && (await FileSystem.getInfoAsync(lPath)).exists) {
-        setReady(true);
-      }
-      if ((await FileSystem.getInfoAsync(dbPath)).exists) {
-        setList(JSON.parse(await FileSystem.readAsStringAsync(dbPath)));
-      }
-    })();
+    let interval: ReturnType<typeof setInterval> | null = null;
+    if (isRecording) {
+      interval = setInterval(() => {
+        setSeconds((prev) => prev + 1);
+      }, 1000);
+    } else if (interval) {
+      clearInterval(interval);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [isRecording]);
+
+  useEffect(() => {
+    loadSavedRecordings();
   }, []);
 
-  const downloadModels = async () => {
+  const loadSavedRecordings = async () => {
     try {
-      setDl('Downloading Speech (~75 MB)...');
-      await FileSystem.downloadAsync(W_URL, wPath);
-      setDl('Downloading AI (~400 MB)...');
-      await FileSystem.downloadAsync(L_URL, lPath);
-      setDl('');
-      setReady(true);
-      Alert.alert('Ready', 'Offline AI models installed!');
-    } catch {
-      setDl('Failed. Check Wi-Fi and retry.');
+      const baseDir = FileSystem.documentDirectory;
+      if (!baseDir) return;
+      const dir = baseDir + 'recordings/';
+      const dirInfo = await FileSystem.getInfoAsync(dir);
+      if (!dirInfo.exists) {
+        await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+        return;
+      }
+      const files = await FileSystem.readDirectoryAsync(dir);
+      const loaded: RecordingItem[] = files
+        .filter((f) => f.endsWith('.m4a'))
+        .map((filename) => ({
+          id: filename,
+          name: filename,
+          uri: dir + filename,
+          transcript: '',
+        }))
+        .reverse();
+      setRecordings(loaded);
+    } catch (err: any) {
+      Alert.alert('Load Error', err.message);
     }
   };
 
-  const startRec = async () => {
-    if (!ready) return;
-    setStatus('Loading speech...');
-    setSegs([]); setText(''); setTrans(''); setSum(''); setMarks([]);
-    const wCtx = await initWhisper({ filePath: wPath.slice(7) });
-    wCtxRef.current = wCtx;
-    setRec(true);
-    setStatus('Listening...');
-    startRef.current = Date.now();
-    const path = `${dir}rec_${Date.now()}.wav`;
-    setAudio(path);
-    const { stop, subscribe } = await wCtx.transcribeRealtime({
-      audioOutputPath: path.slice(7), language: 'auto', useVad: vad,
-      tdrzEnable: true, realtimeAudioSec: 3600, realtimeAudioSliceSec: 4,
-    });
-    subscribe((e: any) => {
-      if (e.data?.result) setText(e.data.result.replace(/\[SPEAKER_TURN\]/g, '\n[Speaker]: '));
-      if (e.data?.segments) setSegs(e.data.segments);
-    });
-    stopRef.current = stop;
-  };
-  const addMark = () => {
-    if (rec) setMarks(p => [...p, Math.floor((Date.now() - startRef.current) / 1000)]);
+  const startRecording = async () => {
+    try {
+      const status = await AudioModule.requestRecordingPermissionsAsync();
+      if (!status.granted) {
+        Alert.alert(
+          'Permission Denied',
+          'Please enable Microphone access in your REVVL V 4G Settings > Apps > RevvlAIRecorder.'
+        );
+        return;
+      }
+
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
+      setSeconds(0);
+      setIsRecording(true);
+    } catch (err: any) {
+      Alert.alert('Recording Failed to Start', err.message);
+    }
   };
 
-  const stopRec = async () => {
-    if (stopRef.current) await stopRef.current();
-    setRec(false);
-    if (wCtxRef.current) { await wCtxRef.current.release(); wCtxRef.current = null; }
-    let t=text.trim();if(!t&&wCtxRef.current&&audio){const r=await wCtxRef.current.transcribe(audio.slice(7),{language:'en'}).promise;t=(r?.result||'').trim();if(t)setText(t);}if(!t){setStatus('Ready');Alert.alert('No speech','Try VAD OFF');return;}
+  const stopRecording = async () => {
+    try {
+      setIsRecording(false);
+      await audioRecorder.stop();
+      const tempUri = audioRecorder.uri;
 
-    setStatus('Loading AI writer...');
-    const llama = await initLlama({ model: lPath.slice(7), n_ctx: 1536 });
-    const prompts = {
-      Meeting: 'Extract key decisions and action items in bullet points.',
-      Lecture: 'List key definitions and main concepts in bullet points.',
-      Interview: 'Summarize main Q&A highlights.',
-    };
-    const bm = marks.length ? `Highlight moments at seconds: ${marks.join(', ')}.` : '';
+      if (!tempUri) {
+        Alert.alert('Save Error', 'No audio file was created.');
+        return;
+      }
 
-    setStatus('Summarizing...');
-    const sRes = await llama.completion({
-      prompt: `<|im_start|>user\n${prompts[mode]} ${bm}\n\n${text}<|im_end|>\n<|im_start|>assistant\n`,
-      n_predict: 200, temperature: 0.2,
-    });
-    const fSum = sRes.text.trim();
-    setSum(fSum);
+      const baseDir = FileSystem.documentDirectory;
+      if (!baseDir) return;
+      const dir = baseDir + 'recordings/';
+      const fileName = `Recording_${Date.now()}.m4a`;
+      const permanentUri = dir + fileName;
 
-    setStatus(`Translating to ${lang}...`);
-    const tRes = await llama.completion({
-      prompt: `<|im_start|>user\nTranslate accurately into ${lang}. Output only translation:\n\n${text}<|im_end|>\n<|im_start|>assistant\n`,
-      n_predict: 250, temperature: 0.2,
-    });
-    const fTrans = tRes.text.trim();
-    setTrans(fTrans);
+      await FileSystem.moveAsync({
+        from: tempUri,
+        to: permanentUri,
+      });
 
-    setStatus('Creating title...');
-    const mRes = await llama.completion({
-      prompt: `<|im_start|>user\nGive a 4-word title and 3 hashtags. Format: Title | #tag1 #tag2 #tag3\n\n${text}<|im_end|>\n<|im_start|>assistant\n`,
-      n_predict: 35, temperature: 0.3,
-    });
-    const [gT, gTags] = mRes.text.trim().split('|');
-    const cTitle = gT?.trim() || 'Voice Note';
-    const cTags = gTags?.trim() || '#recording';
-    setTitle(cTitle); setTags(cTags);
+      const newRec: RecordingItem = {
+        id: fileName,
+        name: fileName,
+        uri: permanentUri,
+        transcript: '',
+      };
 
-    await llama.release();
-    setStatus('Ready');
-
-    const item = { id: Date.now().toString(), title: cTitle, tags: cTags, audioPath: audio || '', segments: segs, transcript: text, translation: fTrans, summary: fSum, bookmarks: marks };
-    const next = [item, ...list];
-    setList(next);
-    await FileSystem.writeAsStringAsync(dbPath, JSON.stringify(next));
+      setRecordings((prev) => [newRec, ...prev]);
+      Alert.alert('Saved!', 'Your recording was saved successfully.');
+    } catch (err: any) {
+      Alert.alert('Stop/Save Error', err.message);
+    }
   };
 
-  const playAt = async (sec: number) => {
-    if (!audio) return;
-    if (sndRef.current) { await sndRef.current.seekTo(sec); sndRef.current.play(); return; }
-    const sound = createAudioPlayer({ uri: audio }); await sound.seekTo(sec); sound.play();
-    sndRef.current = sound;
+  const playRecording = (uri: string) => {
+    try {
+      setPlayingUri(uri);
+      setTimeout(() => {
+        player.play();
+      }, 100);
+    } catch (err: any) {
+      Alert.alert('Playback Error', err.message);
+    }
   };
 
-  const exportAll = async () => {
-    await Share.share({ title, message: `${title} (${tags})\n\nSUMMARY (${mode}):\n${sum}\n\nTRANSLATION (${lang}):\n${trans}\n\nTRANSCRIPT:\n${text}` });
+  const transcribeRecording = async (item: RecordingItem) => {
+    if (!OPENAI_API_KEY) {
+      Alert.alert(
+        'API Key Needed',
+        'Add your OpenAI API key in App.tsx to enable AI transcription.'
+      );
+      return;
+    }
+
+    try {
+      setTranscribingId(item.id);
+      const formData = new FormData();
+      formData.append('file', {
+        uri: item.uri,
+        name: item.name,
+        type: 'audio/m4a',
+      } as any);
+      formData.append('model', 'whisper-1');
+
+      const response = await fetch('https://openai.com', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${OPENAI_API_KEY}`,
+        },
+        body: formData,
+      });
+
+      const data = await response.json();
+      if (data.text) {
+        setRecordings((prev) =>
+          prev.map((r) => (r.id === item.id ? { ...r, transcript: data.text } : r))
+        );
+      } else {
+        Alert.alert('Transcription Failed', JSON.stringify(data));
+      }
+    } catch (err: any) {
+      Alert.alert('Network Error', err.message);
+    } finally {
+      setTranscribingId(null);
+    }
   };
 
-  const nextMode = () => setMode(mode === 'Meeting' ? 'Lecture' : mode === 'Lecture' ? 'Interview' : 'Meeting');
-  const nextLang = () => setLang(lang === 'Spanish' ? 'French' : lang === 'French' ? 'German' : 'Spanish');
+  const deleteRecording = async (item: RecordingItem) => {
+    try {
+      await FileSystem.deleteAsync(item.uri, { idempotent: true });
+      setRecordings((prev) => prev.filter((r) => r.id !== item.id));
+    } catch (err: any) {
+      Alert.alert('Delete Error', err.message);
+    }
+  };
 
-  if (split) {
-    return (
-      <View style={st.splitWrap}>
-        <View style={[st.splitBox, st.flip]}>
-          <Text style={st.dim}>Partner ({lang})</Text>
-          <ScrollView><Text style={st.big}>{trans || 'Shows after speaking...'}</Text></ScrollView>
-        </View>
-        <View style={st.row}>
-          <Button title={rec ? '■ Stop' : '● Speak'} onPress={rec ? stopRec : startRec} />
-          <Button title="Exit Split" onPress={() => setSplit(false)} />
-        </View>
-        <View style={st.splitBox}>
-          <Text style={st.dim}>You</Text>
-          <ScrollView><Text style={st.big}>{text || 'Tap Speak...'}</Text></ScrollView>
-        </View>
-      </View>
-    );
-  }
-
-  const shown = list.filter(x => x.title.toLowerCase().includes(q.toLowerCase()) || x.transcript.toLowerCase().includes(q.toLowerCase()) || x.tags.toLowerCase().includes(q.toLowerCase()));
+  const formatTime = (sec: number) => {
+    const mins = Math.floor(sec / 60);
+    const remSecs = sec % 60;
+    return `${mins}:${remSecs < 10 ? '0' : ''}${remSecs}`;
+  };
 
   return (
-    <ScrollView style={st.wrap}>
-      <Text style={st.h1}>{title}</Text>
-      {tags ? <Text style={st.tag}>{tags}</Text> : null}
-      <Text style={st.sub}>Status: {status}</Text>
-      {!ready && (
-        <View style={st.dlBox}>
-          <Text style={st.dlTxt}>{dl || 'Tap below on Wi-Fi to download offline AI models (~475 MB).'}</Text>
-          <Button title="Download Offline AI Models" onPress={downloadModels} disabled={!!dl} />
-        </View>
-      )}
-      <View style={st.row}>
-        <Button title={rec ? '■ Stop' : '● Record'} color={rec ? '#d9534f' : '#28a745'} onPress={rec ? stopRec : startRec} disabled={!ready} />
-        <Button title="🚩 Flag" onPress={addMark} disabled={!rec} />
-        <Button title="▶ Play" onPress={() => playAt(0)} disabled={!audio || rec} />
-        <Button title="📤 Export" onPress={exportAll} disabled={!text} />
+    <SafeAreaView style={styles.container}>
+      <Text style={styles.header}>REVVL AI Recorder</Text>
+
+      <View style={styles.recorderBox}>
+        <Text style={styles.timer}>{formatTime(seconds)}</Text>
+
+        <TouchableOpacity
+          style={[styles.recordBtn, isRecording && styles.stopBtn]}
+          onPress={isRecording ? stopRecording : startRecording}
+        >
+          <Text style={styles.recordBtnText}>
+            {isRecording ? 'STOP & SAVE' : 'START RECORDING'}
+          </Text>
+        </TouchableOpacity>
       </View>
-      <View style={st.row}>
-        <Button title={`Mode: ${mode}`} onPress={nextMode} />
-        <Button title={`VAD: ${vad ? 'ON' : 'OFF'}`} onPress={() => setVad(!vad)} />
-        <Button title="⇄ 2-Way" onPress={() => setSplit(true)} />
-      </View>
-      {marks.length > 0 && <Text style={st.flag}>🚩 Flagged: {marks.map(m => `${m}s`).join(', ')}</Text>}
-      <Text style={st.h2}>Transcript (Tap line to seek)</Text>
-      <View style={st.card}>
-        {segs.length ? segs.map((s, i) => (
-          <TouchableOpacity key={i} onPress={() => playAt(s.t0 / 100)}>
-            <Text style={st.line}><Text style={st.ts}>[{Math.floor(s.t0 / 100)}s] </Text>{s.text.replace(/\[SPEAKER_TURN\]/g, '\n[Speaker]: ')}</Text>
-          </TouchableOpacity>
-        )) : <Text>{text || 'Ready to record...'}</Text>}
-      </View>
-      <Text style={st.h2}>AI Summary ({mode})</Text>
-      <View style={st.card}><Text>{sum || 'Appears after stopping...'}</Text></View>
-      <View style={st.rowBetween}>
-        <Text style={st.h2}>Translation ({lang})</Text>
-        <Button title="Switch Lang" onPress={nextLang} />
-      </View>
-      <View style={st.card}><Text>{trans || 'Appears after stopping...'}</Text></View>
-      <Text style={st.h2}>Saved ({shown.length})</Text>
-      <TextInput style={st.input} placeholder="Search keywords or #tags..." value={q} onChangeText={setQ} />
-      {shown.map(item => (
-        <TouchableOpacity key={item.id} style={st.item} onPress={() => {
-          setTitle(item.title); setTags(item.tags); setAudio(item.audioPath); setSegs(item.segments);
+
+      <Text style={styles.subHeader}>Saved Recordings ({recordings.length})</Text>
+
+      <FlatList
+        data={recordings}
+        keyExtractor={(item) => item.id}
+        ListEmptyComponent={
+          <Text style={styles.emptyText}>No recordings yet. Tap Start Recording above.</Text>
+        }
+        renderItem={({ item }) => (
+          <View style={styles.card}>
+            <Text style={styles.fileName}>{item.name}</Text>
+
+            <View style={styles.buttonRow}>
+              <TouchableOpacity
+                style={styles.actionBtn}
+                onPress={() => playRecording(item.uri)}
+              >
+                <Text style={styles.actionText}>▶ Play</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.actionBtn, styles.aiBtn]}
+                onPress={() => transcribeRecording(item)}
+                disabled={transcribingId === item.id}
+              >
+                {transcribingId === item.id ? (
+                  <ActivityIndicator color="#fff" size="small" />
+                ) : (
+                  <Text style={styles.actionText}>✨ Transcribe</Text>
+                )}
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.actionBtn, styles.delBtn]}
+                onPress={() => deleteRecording(item)}
+              >
+                <Text style={styles.actionText}>🗑</Text>
+              </TouchableOpacity>
+            </View>
+
+            {item.transcript ? (
+              <View style={styles.transcriptBox}>
+                <Text style={styles.transcriptLabel}>Transcript:</Text>
+                <Text style={styles.transcriptText}>{item.transcript}</Text>
+              </View>
+            ) : null}
+          </View>
+        )}
+      />
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: '#f4f6f8', padding: 20, paddingTop: 45 },
+  header: { fontSize: 26, fontWeight: 'bold', color: '#111', textAlign: 'center', marginBottom: 20 },
+  recorderBox: {
+    backgroundColor: '#fff',
+    padding: 25,
+    borderRadius: 16,
+    alignItems: 'center',
+    elevation: 3,
+    marginBottom: 20,
+  },
+  timer: { fontSize: 48, fontWeight: 'bold', color: '#222', marginBottom: 20 },
+  recordBtn: {
+    backgroundColor: '#e53935',
+    paddingVertical: 16,
+    paddingHorizontal: 36,
+    borderRadius: 50,
+  },
+  stopBtn: { backgroundColor: '#222' },
+  recordBtnText: { color: '#fff', fontSize: 18, fontWeight: 'bold' },
+  subHeader: { fontSize: 18, fontWeight: 'bold', color: '#333', marginBottom: 10 },
+  emptyText: { textAlign: 'center', color: '#777', marginTop: 30 },
+  card: {
+    backgroundColor: '#fff',
+    padding: 15,
+    borderRadius: 12,
+    marginBottom: 12,
+    elevation: 2,
+  },
+  fileName: { fontSize: 14, fontWeight: '600', color: '#333', marginBottom: 10 },
+  buttonRow: { flexDirection: 'row', gap: 10 },
+  actionBtn: {
+    backgroundColor: '#1976d2',
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+  },
+  aiBtn: { backgroundColor: '#6a1b9a' },
+  delBtn: { backgroundColor: '#757575' },
+  actionText: { color: '#fff', fontWeight: 'bold', fontSize: 14 },
+  transcriptBox: {
+    marginTop: 12,
+    padding: 10,
+    backgroundColor: '#f0f4f8',
+    borderRadius: 8,
+  },
+  transcriptLabel: { fontSize: 12, fontWeight: 'bold', color: '#555', marginBottom: 4 },
+  transcriptText: { fontSize: 15, color: '#111' },
+});
+.audioPath); setSegs(item.segments);
           setText(item.transcript); setTrans(item.translation); setSum(item.summary); setMarks(item.bookmarks);
         }}>
           <Text style={st.bold}>{item.title}</Text>
